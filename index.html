@@ -1,0 +1,221 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>골프 머니 계산기 (18홀 · 자동계산 · 이름 · 이동금액 · 스킨 배판)</title>
+<style>
+body { font-family: Arial; margin: 16px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #999; padding: 6px; text-align: center; }
+input { width: 64px; text-align:center; }
+.name-input { width: 120px; }
+.controls { margin-bottom: 10px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.move { font-weight: bold; }
+.note { font-size:12px; color:#555; }
+</style>
+</head>
+<body>
+
+<h2>골프 머니 계산기 (18홀 자동누적 · 이름 · 이동금액 · ✅스킨 배판/조절)</h2>
+
+<div class="controls">
+플레이어 수:
+<select id="playerCount" onchange="setupPlayers()">
+  <option value="2">2명</option>
+  <option value="3">3명</option>
+  <option value="4" selected>4명</option>
+  <option value="5">5명</option>
+</select>
+
+기본 타당($): <input id="rate" value="2" oninput="calculateGame()">
+버디($): <input id="birdie" value="5" oninput="calculateGame()">
+이글($): <input id="eagle" value="20" oninput="calculateGame()">
+스킨($): <input id="skin" value="2" oninput="calculateGame()">
+
+스킨 배판 사용:
+<select id="skinCarryOn" onchange="resetSkinCarry()">
+  <option value="1" selected>ON</option>
+  <option value="0">OFF</option>
+</select>
+
+스킨 최대 먹기(홀):
+<input id="skinMaxPayout" value="3" oninput="calculateGame()">
+
+</div>
+
+<div class="note">
+- 스킨 배판 ON: 단독 최저가 없으면 이월, 단독 승리 시 <b>최대 N홀</b>까지 한 번에 지급<br>
+- 예) N=3, 4홀 연속 이월 후 단독 승리 → 3홀분만 지급, 나머지 1홀분은 다음 홀로 유지
+</div>
+
+<br>
+<div id="nameArea"></div>
+<br>
+
+<table id="scoreTable"></table>
+
+<h3>18홀 누적 결과</h3>
+<div id="totalResult"></div>
+
+<script>
+let players = 4;
+let skinCarryCount = 0; // 현재 이월된 스킨 홀 수
+
+function setupPlayers() {
+  players = parseInt(document.getElementById("playerCount").value);
+
+  let nameHTML = "";
+  for (let i = 0; i < players; i++) {
+    nameHTML += `Player ${i+1} 이름: <input class="name-input" id="name${i}" value="Player ${i+1}" oninput="updateHeader()"> `;
+  }
+  document.getElementById("nameArea").innerHTML = nameHTML;
+
+  buildTable();
+  resetSkinCarry();
+  calculateGame();
+}
+
+function resetSkinCarry(){
+  skinCarryCount = 0;
+  calculateGame();
+}
+
+function updateHeader(){
+  buildTable(true);
+  calculateGame();
+}
+
+function buildTable(keepScore=false) {
+  const oldScores = {};
+  if(keepScore){
+    for(let h=1;h<=18;h++){
+      for(let i=0;i<players;i++){
+        const el = document.getElementById(`s${h}_${i}`);
+        if(el) oldScores[`s${h}_${i}`] = el.value;
+      }
+    }
+  }
+
+  const tbl = document.getElementById("scoreTable");
+  tbl.innerHTML = "";
+
+  let header = "<tr><th>홀</th><th>파</th>";
+  for (let i=0;i<players;i++)
+    header += `<th>${document.getElementById("name"+i)?.value || ("Player "+(i+1))}</th>`;
+  header += "<th>이 홀 이동금액</th></tr>";
+  tbl.innerHTML += header;
+
+  for (let h=1;h<=18;h++) {
+    let row = `<tr><td>${h}</td><td><input id="par${h}" value="4" oninput="calculateGame()"></td>`;
+    for (let i=0;i<players;i++) {
+      row += `<td><input id="s${h}_${i}" oninput="calculateGame()"></td>`;
+    }
+    row += `<td class="move" id="move${h}">$0</td></tr>`;
+    tbl.innerHTML += row;
+  }
+
+  if(keepScore){
+    for(let key in oldScores){
+      const el=document.getElementById(key);
+      if(el) el.value=oldScores[key];
+    }
+  }
+}
+
+function calculateGame() {
+  let rate = Number(document.getElementById("rate").value);
+  let birdie = Number(document.getElementById("birdie").value);
+  let eagle = Number(document.getElementById("eagle").value);
+  let skin = Number(document.getElementById("skin").value);
+  let carryOn = document.getElementById("skinCarryOn").value === "1";
+  let maxPayout = Math.max(1, Number(document.getElementById("skinMaxPayout").value || 1));
+
+  let total = new Array(players).fill(0);
+
+  // 계산을 다시 할 때마다 스킨 이월은 0부터 재시뮬레이션
+  skinCarryCount = 0;
+
+  for (let h=1;h<=18;h++) {
+    let par = Number(document.getElementById("par"+h).value);
+    let scores = [];
+
+    for (let i=0;i<players;i++) {
+      scores.push(Number(document.getElementById(`s${h}_${i}`).value || 0));
+    }
+
+    let holeMoney = new Array(players).fill(0);
+
+    // 1) 타수 차이
+    for (let i=0;i<players;i++) {
+      for (let j=i+1;j<players;j++) {
+        const diff = scores[i] - scores[j];
+        if (diff > 0) {
+          holeMoney[i] -= diff * rate;
+          holeMoney[j] += diff * rate;
+        } else if (diff < 0) {
+          holeMoney[i] += Math.abs(diff) * rate;
+          holeMoney[j] -= Math.abs(diff) * rate;
+        }
+      }
+    }
+
+    // 2) 버디 / 이글 (이글 우선, 중복 없음)
+    scores.forEach((s, i) => {
+      if (s <= par - 2) {
+        holeMoney[i] += eagle * (players - 1);
+        for (let j=0;j<players;j++) if (j!==i) holeMoney[j] -= eagle;
+      } else if (s === par - 1) {
+        holeMoney[i] += birdie * (players - 1);
+        for (let j=0;j<players;j++) if (j!==i) holeMoney[j] -= birdie;
+      }
+    });
+
+    // 3) 스킨 (단독 최저 & 파 이상 + 배판)
+    const min = Math.min(...scores);
+    const winCount = scores.filter(v => v === min).length;
+
+    if (winCount === 1 && min <= par) {
+      const winnerIdx = scores.indexOf(min);
+
+      if (carryOn) {
+        // 이번 홀 승리 시, 이월 포함해서 최대 maxPayout까지만 지급
+        const payable = Math.min(skinCarryCount + 1, maxPayout);
+        const remain = Math.max(0, skinCarryCount + 1 - maxPayout);
+
+        holeMoney[winnerIdx] += skin * (players - 1) * payable;
+        for (let j=0;j<players;j++)
+          if (j!==winnerIdx) holeMoney[j] -= skin * payable;
+
+        skinCarryCount = remain;
+      } else {
+        // 배판 OFF: 일반 1홀 스킨만
+        holeMoney[winnerIdx] += skin * (players - 1);
+        for (let j=0;j<players;j++) if (j!==winnerIdx) holeMoney[j] -= skin;
+        skinCarryCount = 0;
+      }
+
+    } else {
+      // 단독 최저가 없으면 이월
+      if (carryOn) skinCarryCount += 1;
+    }
+
+    let moveSum = holeMoney.reduce((a,b)=>a+Math.abs(b),0) / 2;
+    document.getElementById("move"+h).innerText = "$" + moveSum.toFixed(0);
+
+    for (let i=0;i<players;i++) total[i] += holeMoney[i];
+  }
+
+  let resultHTML = "";
+  for (let i=0;i<players;i++) {
+    resultHTML += document.getElementById("name"+i).value + ": $" + total[i].toFixed(0) + "<br>";
+  }
+  document.getElementById("totalResult").innerHTML = resultHTML;
+}
+
+// 초기 세팅
+setupPlayers();
+</script>
+
+</body>
+</html>
